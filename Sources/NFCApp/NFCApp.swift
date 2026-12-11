@@ -8,6 +8,7 @@ final class AppModel: ObservableObject {
     @Published var paths: [String] = []
     @Published var typedPath = ""
     @Published var recursive = true
+    @Published var level = EncodingRepairLevel.confident
     @Published var plan: ConversionPlan?
     @Published var result: ConversionResult?
     @Published var busy = false
@@ -16,7 +17,7 @@ final class AppModel: ObservableObject {
 
     func choose() {
         let panel = NSOpenPanel()
-        panel.title = "Choose files or folders to normalize"
+        panel.title = "Choose files or folders to fix"
         panel.prompt = "Preview Names"
         panel.canChooseFiles = true
         panel.canChooseDirectories = true
@@ -41,9 +42,10 @@ final class AppModel: ObservableObject {
         result = nil
         let inputs = paths
         let includeDescendants = recursive
+        let repairLevel = level
         Task {
             let preview = await Task.detached(priority: .userInitiated) {
-                Converter().scan(paths: inputs, recursive: includeDescendants)
+                Converter().scan(paths: inputs, recursive: includeDescendants, encodingRepair: repairLevel)
             }.value
             plan = preview
             busy = false
@@ -53,7 +55,7 @@ final class AppModel: ObservableObject {
     func convert() {
         guard !busy, let preview = plan, preview.readyCount > 0, result == nil else { return }
         busy = true
-        activity = "Converting and verifying filenames…"
+        activity = "Renaming and verifying filenames…"
         Task {
             let finished = await Task.detached(priority: .userInitiated) {
                 Converter().convert(preview)
@@ -91,7 +93,7 @@ struct NFCApplication: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
 
     var body: some Scene {
-        Window("NFD → NFC", id: "main") {
+        Window("Korean Filename Fix", id: "main") {
             ContentView(model: .shared)
                 .frame(minWidth: 720, minHeight: 580)
         }
@@ -118,13 +120,13 @@ struct ContentView: View {
                     .frame(width: 62, height: 62)
                     .background(.blue.gradient, in: RoundedRectangle(cornerRadius: 16))
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("Filenames, brought together.")
+                    Text("Korean filenames, readable everywhere.")
                         .font(.system(size: 25, weight: .semibold))
-                    Text("Convert Korean and other Unicode filenames from NFD to NFC.")
+                    Text("Restore mis-encoded Korean names and convert NFD to NFC.")
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                Text("NFD → NFC")
+                Text("Encoding · NFC")
                     .font(.system(.caption, design: .monospaced).weight(.medium))
                     .padding(8)
                     .background(.quaternary, in: Capsule())
@@ -156,9 +158,21 @@ struct ContentView: View {
                     Button("Preview Path", action: previewTypedPath)
                         .disabled(model.typedPath.isEmpty)
                 }
-                Toggle("Include subfolders", isOn: $model.recursive)
-                    .onChange(of: model.recursive) { _ in model.scan() }
-                    .font(.callout)
+                HStack(spacing: 18) {
+                    Toggle("Include subfolders", isOn: $model.recursive)
+                        .onChange(of: model.recursive) { _ in model.scan() }
+                    Spacer()
+                    Picker("Restore mis-encoded names:", selection: $model.level) {
+                        Text("Off").tag(EncodingRepairLevel.off)
+                        Text("Confident only").tag(EncodingRepairLevel.confident)
+                        Text("Include uncertain").tag(EncodingRepairLevel.all)
+                    }
+                    .pickerStyle(.segmented)
+                    .fixedSize()
+                    .onChange(of: model.level) { _ in model.scan() }
+                    .help("Confident only restores names that are very unlikely to be valid Western text. Include uncertain also restores names that could be either, such as one isolated syllable. Review the preview either way.")
+                }
+                .font(.callout)
             }
             .padding(18)
             .background(model.isDropTargeted ? Color.blue.opacity(0.10) : Color(nsColor: .controlBackgroundColor),
@@ -174,12 +188,12 @@ struct ContentView: View {
             } isTargeted: { model.isDropTargeted = $0 }
 
             HStack {
-                Text(model.result == nil ? "Rename preview" : "Conversion results")
+                Text(model.result == nil ? "Rename preview" : "Results")
                     .font(.headline)
                 Spacer()
                 if let plan = model.plan {
-                    Text(model.result.map { "\(plan.scannedCount) scanned · \($0.convertedCount) converted" }
-                         ?? "\(plan.scannedCount) scanned · \(plan.readyCount) to convert · \(plan.alreadyNFCCount) already NFC")
+                    Text(model.result.map { "\(plan.scannedCount) scanned · \($0.convertedCount) fixed" }
+                         ?? previewSummary(plan))
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
@@ -198,7 +212,7 @@ struct ContentView: View {
                     previewList(plan)
                 } else {
                     emptyState(icon: "textformat.abc", title: "Ready when you are",
-                               detail: "Choose a file or folder. You can review every proposed rename before converting.")
+                               detail: "Choose a file or folder. You can review every proposed rename before anything changes.")
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -215,7 +229,7 @@ struct ContentView: View {
                 if !model.paths.isEmpty {
                     Button("Scan Again", action: model.scan).disabled(model.busy)
                 }
-                Button("Convert to NFC", action: model.convert)
+                Button("Fix Names", action: model.convert)
                     .buttonStyle(.borderedProminent)
                     .controlSize(.large)
                     .disabled(model.busy || (model.plan?.readyCount ?? 0) == 0 || model.result != nil)
@@ -230,15 +244,54 @@ struct ContentView: View {
 
     private var statusTitle: String {
         if let result = model.result {
-            return "\(result.convertedCount) converted · \(result.failedCount) errors"
+            return "\(result.convertedCount) fixed · \(result.failedCount) errors"
         }
         if let plan = model.plan, plan.blockedCount + plan.issues.count > 0 {
             return "\(plan.blockedCount) blocked · \(plan.issues.count) scan errors"
         }
         if let plan = model.plan, !plan.items.isEmpty && plan.changes.isEmpty {
-            return "All names are already NFC. No conversion needed."
+            let uncertain = plan.suggestions.count
+            return uncertain == 0 ? "All names are already correct. Nothing to fix."
+                : "Nothing to fix at this level. \(uncertain) uncertain \(uncertain == 1 ? "name was" : "names were") left alone."
         }
-        return "Preview first. Convert when ready."
+        return "Preview first. Fix when ready."
+    }
+
+    private func previewSummary(_ plan: ConversionPlan) -> String {
+        var parts = ["\(plan.scannedCount) scanned", "\(plan.readyCount) to fix"]
+        if plan.encodingCount > 0 && plan.normalizationCount > 0 {
+            parts[1] += " (\(plan.encodingCount) encoding, \(plan.normalizationCount) NFC)"
+        }
+        if plan.blockedCount > 0 { parts.append("\(plan.blockedCount) blocked") }
+        if !plan.suggestions.isEmpty { parts.append("\(plan.suggestions.count) uncertain") }
+        // Uncertain names are listed on their own, so they are not counted twice.
+        parts.append("\(plan.unchangedItems.filter { $0.suggestedName == nil }.count) unchanged")
+        return parts.joined(separator: " · ")
+    }
+
+    private func tint(_ change: RenameChange) -> Color {
+        if change.problem != nil { return .orange }
+        return change.kind == .normalization ? .blue : .purple
+    }
+
+    private func label(_ change: RenameChange) -> String {
+        if change.problem != nil { return "Blocked" }
+        switch change.kind {
+        case .normalization: return "NFD → NFC"
+        case .encoding: return "Encoding"
+        case .uncertainEncoding: return "Encoding · Uncertain"
+        }
+    }
+
+    private func detail(_ change: RenameChange) -> String {
+        switch change.kind {
+        case .normalization:
+            return "\(change.sourceName.utf8.count) → \(change.destinationName.utf8.count) UTF-8 bytes · Same readable name"
+        case .encoding:
+            return "Korean name restored from mis-encoded text"
+        case .uncertainEncoding:
+            return "Korean name restored from mis-encoded text · Could also be a valid Western name"
+        }
     }
 
     private func previewTypedPath() {
@@ -266,26 +319,27 @@ struct ContentView: View {
                     VStack(alignment: .leading, spacing: 5) {
                         HStack {
                             Image(systemName: change.isDirectory ? "folder" : "doc")
-                                .foregroundStyle(change.problem == nil ? Color.blue : Color.orange)
+                                .foregroundStyle(tint(change))
                             Text(change.destinationName).font(.body.weight(.medium)).textSelection(.enabled)
                             Spacer()
-                            Text(change.problem == nil ? "NFD → NFC" : "Blocked")
+                            Text(label(change))
                                 .font(.caption.weight(.medium))
-                                .foregroundStyle(change.problem == nil ? Color.blue : Color.orange)
+                                .foregroundStyle(tint(change))
                         }
-                        Text(change.sourcePath).font(.caption).foregroundStyle(.secondary)
+                        // Mis-encoded names hold soft hyphens and control characters; show them.
+                        Text(visibleText(change.sourcePath)).font(.caption).foregroundStyle(.secondary)
                             .textSelection(.enabled)
                         if let problem = change.problem {
                             Text(problem).font(.caption).foregroundStyle(.orange)
                         } else {
-                            Text("\(change.sourceName.utf8.count) → \(change.destinationName.utf8.count) UTF-8 bytes · Same readable name")
-                                .font(.caption).foregroundStyle(.secondary)
+                            Text(detail(change)).font(.caption).foregroundStyle(.secondary)
                         }
                     }
                     .padding(14)
                     Divider()
                 }
-                alreadyNFCRows(plan)
+                suggestionRows(plan)
+                unchangedRows(plan)
             }
         }
     }
@@ -300,7 +354,7 @@ struct ContentView: View {
                             .foregroundStyle(outcome.succeeded ? Color.green : Color.orange)
                         VStack(alignment: .leading, spacing: 5) {
                             Text(outcome.destinationName).font(.body.weight(.medium))
-                            Text(outcome.sourcePath).font(.caption).foregroundStyle(.secondary)
+                            Text(visibleText(outcome.sourcePath)).font(.caption).foregroundStyle(.secondary)
                             Text(outcome.message).font(.caption)
                                 .foregroundStyle(outcome.succeeded ? Color.secondary : Color.orange)
                         }
@@ -311,23 +365,46 @@ struct ContentView: View {
                     Divider()
                 }
                 if let plan = model.plan {
-                    alreadyNFCRows(plan)
+                    suggestionRows(plan)
+                    unchangedRows(plan)
                 }
             }
         }
     }
 
-    private func alreadyNFCRows(_ plan: ConversionPlan) -> some View {
-        ForEach(plan.alreadyNFCItems) { item in
+    // Uncertain names are listed with the name they would get, so the user
+    // can decide to include them. They are not part of the rename queue.
+    private func suggestionRows(_ plan: ConversionPlan) -> some View {
+        ForEach(plan.suggestions) { item in
             VStack(alignment: .leading, spacing: 5) {
                 HStack {
                     Image(systemName: item.isDirectory ? "folder" : "doc")
                     Text(item.name).font(.body.weight(.medium))
                     Spacer()
-                    Text("NFC · No change").font(.caption.weight(.medium))
+                    Text("Uncertain · Not restored").font(.caption.weight(.medium))
+                }
+                Text(visibleText(item.path)).font(.caption)
+                Text("Could be the Korean name “\(item.suggestedName ?? "")”, or valid Western text. Choose Include uncertain to restore it.")
+                    .font(.caption)
+            }
+            .foregroundStyle(.secondary)
+            .textSelection(.enabled)
+            .padding(14)
+            Divider()
+        }
+    }
+
+    private func unchangedRows(_ plan: ConversionPlan) -> some View {
+        ForEach(plan.unchangedItems.filter { $0.suggestedName == nil }) { item in
+            VStack(alignment: .leading, spacing: 5) {
+                HStack {
+                    Image(systemName: item.isDirectory ? "folder" : "doc")
+                    Text(item.name).font(.body.weight(.medium))
+                    Spacer()
+                    Text("No change").font(.caption.weight(.medium))
                 }
                 Text(item.path).font(.caption)
-                Text("Already NFC · No conversion needed").font(.caption)
+                Text("Name is already correct").font(.caption)
             }
             .foregroundStyle(.secondary)
             .saturation(0)

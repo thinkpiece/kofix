@@ -2,12 +2,12 @@
 import PackageDescription
 
 let package = Package(
-    name: "NFD2NFC",
+    name: "KoreanFilenameFix",
     platforms: [.macOS(.v13)],
     products: [
         .library(name: "NFCCore", targets: ["NFCCore"]),
-        .executable(name: "nfd2nfc", targets: ["NFCCLI"]),
-        .executable(name: "NFCApp", targets: ["NFCApp"])
+        .executable(name: "kofix", targets: ["NFCCLI"]),
+        .executable(name: "KoreanFilenameFix", targets: ["NFCApp"])
     ],
     targets: [
         .target(name: "NFCCore"),

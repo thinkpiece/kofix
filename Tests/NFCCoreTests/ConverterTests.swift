@@ -10,7 +10,7 @@ final class ConverterTests {
     private let payload = Data("Contents stay identical. 한글\n".utf8)
 
     init() throws {
-        root = FileManager.default.temporaryDirectory.appendingPathComponent("nfd2nfc-test-\(UUID())").path
+        root = FileManager.default.temporaryDirectory.appendingPathComponent("kofix-test-\(UUID())").path
         try makeDirectory(root)
     }
 
@@ -29,6 +29,8 @@ final class ConverterTests {
         let fd = path.withCString { Darwin.open($0, O_WRONLY | O_CREAT | O_EXCL, 0o640) }
         guard fd >= 0 else { throw systemError("create fixture") }
         defer { Darwin.close(fd) }
+        // The caller's umask must not decide the mode that the tests check.
+        guard fchmod(fd, 0o640) == 0 else { throw systemError("chmod fixture") }
         let written = payload.withUnsafeBytes { Darwin.write(fd, $0.baseAddress!, $0.count) }
         #expect(written == payload.count)
     }
@@ -179,12 +181,12 @@ final class ConverterTests {
         // Such siblings cannot coexist on APFS; validate the grouping logic for
         // normalization-sensitive external disks and network shares separately.
         let source = nfd("한글.txt")
-        #expect(Converter.collisionMessage(source: source, peers: [source, "한글.txt"]) != nil)
-        #expect(Converter.collisionMessage(source: source, peers: [source, "other.txt"]) == nil)
+        #expect(Converter.collisionMessage(source: source, siblings: [source, "한글.txt"], level: .confident, caseSensitive: true) != nil)
+        #expect(Converter.collisionMessage(source: source, siblings: [source, "other.txt"], level: .confident, caseSensitive: true) == nil)
         let first = "e\u{301}\u{323}.txt"
         let second = "e\u{323}\u{301}.txt"
-        #expect(Converter.collisionMessage(source: first, peers: [first, second]) != nil)
-        #expect(Converter.collisionMessage(source: second, peers: [first, second]) != nil)
+        #expect(Converter.collisionMessage(source: first, siblings: [first, second], level: .confident, caseSensitive: true) != nil)
+        #expect(Converter.collisionMessage(source: second, siblings: [first, second], level: .confident, caseSensitive: true) != nil)
     }
 
     @Test func testExclusiveRenameCannotOverwriteAnotherFileOrBrokenSymlink() throws {
@@ -264,7 +266,7 @@ final class ConverterTests {
         try assertStored(nfd("자료"))
         let remaining = try names(parent)
         #expect(remaining.count == 1)
-        #expect(remaining[0].hasPrefix(".nfd2nfc-"))
+        #expect(remaining[0].hasPrefix(".kofix-"))
         #expect(try Data(contentsOf: URL(fileURLWithPath: join(parent, remaining[0]))) == payload)
     }
 
@@ -290,5 +292,420 @@ final class ConverterTests {
         let plan = converter.scan(paths: [root])
         #expect(plan.issues.count == 1)
         #expect(plan.readyCount == 1)
+    }
+
+    // MARK: Encoding repair. Names are CP949 bytes read as Latin-1 or Windows-1252.
+
+    private let brokenName = "\u{C7}\u{D1}\u{B1}\u{DB} \u{B9}\u{AE}\u{BC}\u{AD}.txt" // 한글 문서.txt
+    private let restoredName = "\u{D55C}\u{AE00} \u{BB38}\u{C11C}.txt"
+    private let uncertainName = "DECLARA\u{C7}\u{C3}O.pdf"       // DECLARAÇÃO.pdf
+    private let uncertainTarget = "DECLARA\u{D50C}O.pdf"         // DECLARA플O.pdf
+
+    @Test func testMisencodedKoreanFileIsRestoredWithSameContentAndIdentity() throws {
+        try makeFile(path(brokenName))
+        let before = try identity(at: path(brokenName))
+        let plan = converter.scan(paths: [root])
+        #expect(plan.changes.count == 1)
+        #expect(plan.changes.first?.kind == .encoding)
+        #expect(plan.changes.first.map { sameBytes($0.destinationName, restoredName) } == true)
+        let result = converter.convert(plan)
+        #expect(result.convertedCount == 1, "\(result.outcomes)")
+        #expect(result.failedCount == 0)
+        #expect(try names().count == 1)
+        try assertStored(restoredName)
+        #expect(try identity(at: path(restoredName)) == before)
+        #expect(try Data(contentsOf: URL(fileURLWithPath: path(restoredName))) == payload)
+        #expect(converter.scan(paths: [root]).changes.isEmpty)
+    }
+
+    @Test func testMisencodedFolderIsRestoredAfterItsChildren() throws {
+        let folder = path("\u{C0}\u{DA}\u{B7}\u{E1}")          // 자료
+        try makeDirectory(folder)
+        try makeFile(join(folder, brokenName))
+        let plan = converter.scan(paths: [folder])
+        #expect(plan.readyCount == 2)
+        #expect(converter.convert(plan).convertedCount == 2)
+        try assertStored("\u{C790}\u{B8CC}")
+        try assertStored(restoredName, in: path("\u{C790}\u{B8CC}"))
+    }
+
+    @Test func testMisencodedNameStoredDecomposedIsRestoredInOnePass() throws {
+        // 회의록.txt read as Latin-1, then decomposed the way HFS+ stored names.
+        try makeFile(path("E\u{300}\u{B8}A\u{300}C\u{327}\u{B7}I\u{308}.txt"))
+        let plan = converter.scan(paths: [root])
+        #expect(plan.changes.first?.kind == .encoding)
+        #expect(converter.convert(plan).convertedCount == 1)
+        try assertStored("\u{D68C}\u{C758}\u{B85D}.txt")
+        #expect(converter.scan(paths: [root]).changes.isEmpty)
+    }
+
+    @Test func testMisencodedSymlinkNameIsRestoredWithoutTouchingItsTarget() throws {
+        #expect(path(brokenName).withCString { symlink("missing-target", $0) } == 0)
+        #expect(converter.convert(converter.scan(paths: [root])).convertedCount == 1)
+        try assertStored(restoredName)
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: path(restoredName)) == "missing-target")
+    }
+
+    @Test func testNormalizationIsStillReportedAsNormalization() throws {
+        try makeFile(path(nfd("한글.txt")))
+        let plan = converter.scan(paths: [root])
+        #expect(plan.changes.first?.kind == .normalization)
+        #expect(plan.suggestions.isEmpty)
+    }
+
+    @Test func testLevelOffLeavesMisencodedNamesAndStillNormalizes() throws {
+        try makeFile(path(brokenName))
+        // Ärzte.mp3 stored decomposed: plain normalization work.
+        try makeFile(path("A\u{308}rzte.mp3"))
+        let plan = converter.scan(paths: [root], encodingRepair: .off)
+        #expect(plan.changes.count == 1)
+        #expect(plan.changes.first?.kind == .normalization)
+        #expect(plan.suggestions.isEmpty)
+        #expect(converter.convert(plan).convertedCount == 1)
+        try assertStored(brokenName)
+        try assertStored("\u{C4}rzte.mp3")
+    }
+
+    @Test func testLevelOffNormalizesADecomposedMisencodedNameWithoutRestoringIt() throws {
+        // 회의록.txt read as Latin-1 and stored decomposed becomes composed Latin-1 text.
+        try makeFile(path("E\u{300}\u{B8}A\u{300}C\u{327}\u{B7}I\u{308}.txt"))
+        let plan = converter.scan(paths: [root], encodingRepair: .off)
+        #expect(plan.changes.first?.kind == .normalization)
+        #expect(converter.convert(plan).convertedCount == 1)
+        try assertStored("\u{C8}\u{B8}\u{C0}\u{C7}\u{B7}\u{CF}.txt")
+    }
+
+    @Test func testUncertainNameIsSuggestedButNotRenamedByDefault() throws {
+        try makeFile(path(uncertainName))
+        let plan = converter.scan(paths: [root])
+        #expect(plan.changes.isEmpty)
+        #expect(plan.blockedCount == 0)
+        #expect(plan.suggestions.count == 1)
+        #expect(plan.suggestions.first?.suggestedName.map { sameBytes($0, uncertainTarget) } == true)
+        let result = converter.convert(plan)
+        #expect(result.convertedCount == 0)
+        #expect(result.failedCount == 0)
+        try assertStored(uncertainName)
+    }
+
+    @Test func testUncertainNameThatNeedsNormalizationIsNormalizedAndSuggested() throws {
+        // DECLARAÇÃO.pdf stored decomposed.
+        try makeFile(path("DECLARAC\u{327}A\u{303}O.pdf"))
+        let plan = converter.scan(paths: [root])
+        #expect(plan.changes.first?.kind == .normalization)
+        #expect(plan.suggestions.count == 1)
+        #expect(converter.convert(plan).convertedCount == 1)
+        try assertStored(uncertainName)
+    }
+
+    @Test func testLevelAllRenamesUncertainNamesAndMarksThem() throws {
+        try makeFile(path(uncertainName))
+        let plan = converter.scan(paths: [root], encodingRepair: .all)
+        #expect(plan.changes.first?.kind == .uncertainEncoding)
+        #expect(plan.suggestions.isEmpty)
+        #expect(converter.convert(plan).convertedCount == 1)
+        try assertStored(uncertainTarget)
+    }
+
+    @Test func testOrdinaryWesternNamesAreNeitherRenamedNorSuggested() throws {
+        for name in ["20\u{B0}C.txt", "\u{C4}rzte.mp3", "caf\u{E9}.txt"] { try makeFile(path(name)) }
+        for level in [EncodingRepairLevel.off, .confident, .all] {
+            let plan = converter.scan(paths: [root], encodingRepair: level)
+            #expect(plan.scannedCount == 4)
+            #expect(plan.changes.isEmpty)
+            #expect(plan.suggestions.isEmpty)
+        }
+    }
+
+    @Test func testTwoEntriesWithTheSameRestoredNameAreBothBlocked() throws {
+        // 똠방각하.avi: its first byte 0x8C is U+008C in Latin-1 and U+0152 in Windows-1252.
+        let first = "\u{8C}c\u{B9}\u{E6}\u{B0}\u{A2}\u{C7}\u{CF}.avi"
+        let second = "\u{152}c\u{B9}\u{E6}\u{B0}\u{A2}\u{C7}\u{CF}.avi"
+        try makeFile(path(first))
+        try makeFile(path(second))
+        let plan = converter.scan(paths: [root])
+        #expect(plan.changes.count == 2)
+        #expect(plan.blockedCount == 2)
+        let result = converter.convert(plan)
+        #expect(result.convertedCount == 0)
+        #expect(result.failedCount == 2)
+        #expect(try names().count == 2)
+        try assertStored(first)
+        try assertStored(second)
+    }
+
+    @Test func testSameRestoredNameBlocksEvenWhenOnlyOneEntryIsSelected() throws {
+        let first = "\u{8C}c\u{B9}\u{E6}\u{B0}\u{A2}\u{C7}\u{CF}.avi"
+        let second = "\u{152}c\u{B9}\u{E6}\u{B0}\u{A2}\u{C7}\u{CF}.avi"
+        try makeFile(path(first))
+        try makeFile(path(second))
+        let plan = converter.scan(paths: [path(first)])
+        #expect(plan.changes.count == 1)
+        #expect(plan.blockedCount == 1)
+        #expect(converter.convert(plan).convertedCount == 0)
+        try assertStored(first)
+    }
+
+    @Test func testExistingEntryWithTheRestoredNameIsNeverOverwritten() throws {
+        try makeFile(path(brokenName))
+        let existing = path(restoredName)
+        let fd = existing.withCString { Darwin.open($0, O_WRONLY | O_CREAT | O_EXCL, 0o600) }
+        #expect(fd >= 0)
+        #expect(Darwin.write(fd, "keep", 4) == 4)
+        Darwin.close(fd)
+        let plan = converter.scan(paths: [root])
+        #expect(plan.blockedCount == 1)
+        #expect(plan.readyCount == 0)
+        let result = converter.convert(plan)
+        #expect(result.convertedCount == 0)
+        #expect(result.failedCount == 1)
+        try assertStored(brokenName)
+        #expect(try Data(contentsOf: URL(fileURLWithPath: existing)) == Data("keep".utf8))
+        #expect(try Data(contentsOf: URL(fileURLWithPath: path(brokenName))) == payload)
+    }
+
+    @Test func testEntryThatAppearsAfterThePreviewIsNotOverwritten() throws {
+        try makeFile(path(brokenName))
+        let plan = converter.scan(paths: [root])
+        #expect(plan.readyCount == 1)
+        let existing = path(restoredName)
+        let fd = existing.withCString { Darwin.open($0, O_WRONLY | O_CREAT | O_EXCL, 0o600) }
+        #expect(fd >= 0)
+        #expect(Darwin.write(fd, "keep", 4) == 4)
+        Darwin.close(fd)
+        let result = converter.convert(plan)
+        #expect(result.convertedCount == 0)
+        #expect(result.failedCount == 1)
+        try assertStored(brokenName)
+        #expect(try names().count == 2)
+        #expect(try Data(contentsOf: URL(fileURLWithPath: existing)) == Data("keep".utf8))
+    }
+
+    @Test func testTargetThatDiffersOnlyInCaseIsBlockedOnCaseInsensitiveVolumes() throws {
+        try makeFile(path("probe"))
+        guard (try? identity(at: path("PROBE"))) != nil else { return } // case-sensitive volume
+        let source = "\u{C7}\u{D1}\u{B1}\u{DB}.TXT"   // 한글.TXT
+        try makeFile(path(source))
+        try makeFile(path("\u{D55C}\u{AE00}.txt"))    // 한글.txt
+        let plan = converter.scan(paths: [path(source)])
+        #expect(plan.changes.count == 1)
+        #expect(plan.blockedCount == 1)
+        #expect(converter.convert(plan).convertedCount == 0)
+        try assertStored(source)
+        #expect(try names().count == 3)
+    }
+
+    @Test func testEncodingRepairIsOneExclusiveRenameWithNoTemporaryName() throws {
+        try makeFile(path(brokenName))
+        var counting = Converter()
+        var renames: [(String, String)] = []
+        counting.rename = { directory, from, to in
+            renames.append((from, to))
+            try directory.renameExclusively(from, to: to)
+        }
+        #expect(counting.convert(counting.scan(paths: [root])).convertedCount == 1)
+        #expect(renames.count == 1)
+        #expect(renames.first.map { sameBytes($0.0, brokenName) && sameBytes($0.1, restoredName) } == true)
+    }
+
+    @Test func testFailedEncodingRepairLeavesTheOriginalName() throws {
+        try makeFile(path(brokenName))
+        var faulty = Converter()
+        faulty.rename = { _, _, _ in throw ConversionError(message: "Simulated rename failure") }
+        let result = faulty.convert(faulty.scan(paths: [root]))
+        #expect(result.convertedCount == 0)
+        #expect(result.failedCount == 1)
+        #expect(result.outcomes.first?.message.contains("Simulated rename failure") == true)
+        try assertStored(brokenName)
+        #expect(try names().count == 1)
+    }
+
+    // MARK: Findings of the independent verification
+
+    private func realRoot() throws -> String {
+        guard let pointer = root.withCString({ realpath($0, nil) }) else { throw systemError("realpath") }
+        defer { free(pointer) }
+        return String(cString: pointer)
+    }
+
+    private func isCaseInsensitiveVolume() throws -> Bool {
+        try makeFile(path("case-probe"))
+        return (try? identity(at: path("CASE-PROBE"))) != nil
+    }
+
+    @Test func testSymlinkFollowedByDotDotSelectsTheEntryTheSystemResolves() throws {
+        // shortcut -> from/sub, so shortcut/../NAME is from/NAME, not ./NAME.
+        try makeDirectory(path("from"))
+        try makeDirectory(path("from/sub"))
+        #expect(path("shortcut").withCString { symlink("from/sub", $0) } == 0)
+        try makeFile(path("from/" + brokenName))
+        try makeFile(path(brokenName))
+        let plan = converter.scan(paths: [path("shortcut/../" + brokenName)])
+        #expect(plan.issues.isEmpty)
+        #expect(plan.changes.count == 1)
+        let wanted = join(try realRoot(), "from/" + brokenName)
+        #expect(plan.changes.first.map { sameBytes($0.sourcePath, wanted) } == true)
+        #expect(converter.convert(plan).convertedCount == 1)
+        try assertStored(restoredName, in: path("from"))
+        try assertStored(brokenName)
+    }
+
+    @Test func testMissingFolderFollowedByDotDotIsAScanError() throws {
+        try makeFile(path(brokenName))
+        let plan = converter.scan(paths: [path("NO_SUCH/../" + brokenName)])
+        #expect(plan.issues.count == 1)
+        #expect(plan.changes.isEmpty)
+        #expect(plan.scannedCount == 0)
+    }
+
+    @Test func testDotAndDotDotInputsNameTheFolderItself() throws {
+        try makeDirectory(path("from"))
+        try makeDirectory(path("from/sub"))
+        try makeFile(path("from/" + brokenName))
+        let real = try realRoot()
+        let viaDotDot = converter.scan(paths: [path("from/sub/..")], recursive: false)
+        #expect(viaDotDot.issues.isEmpty)
+        #expect(viaDotDot.items.contains { sameBytes($0.path, join(real, "from")) })
+        #expect(viaDotDot.changes.count == 1)
+        let viaDot = converter.scan(paths: [path("from/.")], recursive: false)
+        #expect(viaDot.items.contains { sameBytes($0.path, join(real, "from")) })
+        #expect(viaDot.changes.count == 1)
+    }
+
+    @Test func testTargetsThatDifferOnlyInCaseCollideWhenTheFolderIgnoresCase() {
+        // a-한글뷁 and A-한글뷁, from two different mis-read spellings of 한글뷁.
+        let first = "a-\u{C7}\u{D1}\u{B1}\u{DB}\u{94}\u{EE}"
+        let second = "A-\u{C7}\u{D1}\u{B1}\u{DB}\u{201D}\u{EE}"
+        #expect(Converter.collisionMessage(source: first, siblings: [first, second], level: .confident, caseSensitive: false) != nil)
+        #expect(Converter.collisionMessage(source: second, siblings: [first, second], level: .confident, caseSensitive: false) != nil)
+        #expect(Converter.collisionMessage(source: first, siblings: [first, second], level: .confident, caseSensitive: true) == nil)
+    }
+
+    @Test func testTargetsThatDifferOnlyInCaseAreBothBlockedOnCaseInsensitiveVolumes() throws {
+        guard try isCaseInsensitiveVolume() else { return }
+        let first = "a-\u{C7}\u{D1}\u{B1}\u{DB}\u{94}\u{EE}"
+        let second = "A-\u{C7}\u{D1}\u{B1}\u{DB}\u{201D}\u{EE}"
+        try makeFile(path(first))
+        try makeFile(path(second))
+        let plan = converter.scan(paths: [path(first), path(second)])
+        #expect(plan.changes.count == 2)
+        #expect(plan.blockedCount == 2)
+        #expect(converter.convert(plan).convertedCount == 0)
+        try assertStored(first)
+        try assertStored(second)
+    }
+
+    @Test func testHardLinkThatHoldsTheTargetInAnotherCaseBlocksThePreview() throws {
+        guard try isCaseInsensitiveVolume() else { return }
+        let source = "\u{C7}\u{D1}\u{B1}\u{DB}.TXT"   // 한글.TXT
+        let other = "\u{D55C}\u{AE00}.txt"            // 한글.txt, a second link to the same file
+        try makeFile(path(source))
+        #expect(path(source).withCString { from in path(other).withCString { link(from, $0) } } == 0)
+        let plan = converter.scan(paths: [path(source)])
+        #expect(plan.changes.count == 1)
+        #expect(plan.blockedCount == 1)
+        #expect(converter.convert(plan).convertedCount == 0)
+        try assertStored(source)
+        try assertStored(other)
+    }
+
+    @Test func testPipesAreScannedButNeverRenamed() throws {
+        let misread = path("\u{C7}\u{D1}\u{B1}\u{DB}")   // 한글 read as Latin-1
+        let decomposed = path(nfd("한글 파이프"))
+        #expect(misread.withCString { mkfifo($0, 0o600) } == 0)
+        #expect(decomposed.withCString { mkfifo($0, 0o600) } == 0)
+        for level in [EncodingRepairLevel.off, .confident, .all] {
+            let plan = converter.scan(paths: [root], encodingRepair: level)
+            #expect(plan.scannedCount == 3)
+            #expect(plan.changes.isEmpty)
+            #expect(plan.suggestions.isEmpty)
+        }
+        try assertStored("\u{C7}\u{D1}\u{B1}\u{DB}")
+        try assertStored(nfd("한글 파이프"))
+    }
+
+    @Test func testUncertainRepairStaysMarkedInItsOutcome() throws {
+        try makeFile(path(uncertainName))
+        try makeFile(path(brokenName))
+        let result = converter.convert(converter.scan(paths: [root], encodingRepair: .all))
+        #expect(result.convertedCount == 2)
+        #expect(result.uncertainEncodingCount == 1)
+        #expect(result.encodingCount == 2)
+        let uncertain = result.outcomes.first { $0.kind == .uncertainEncoding }
+        let confident = result.outcomes.first { $0.kind == .encoding }
+        #expect(uncertain?.message.contains("uncertain") == true)
+        #expect(confident?.message.contains("uncertain") == false)
+    }
+
+    @Test func testContenderForTheSameNameThatAppearsAfterThePreviewStopsTheRename() throws {
+        // Two mis-read spellings of 똠방각하.avi; the second one arrives after the preview.
+        let first = "\u{8C}c\u{B9}\u{E6}\u{B0}\u{A2}\u{C7}\u{CF}.avi"
+        let second = "\u{152}c\u{B9}\u{E6}\u{B0}\u{A2}\u{C7}\u{CF}.avi"
+        try makeFile(path(first))
+        let plan = converter.scan(paths: [root])
+        #expect(plan.readyCount == 1)
+        try makeFile(path(second))
+        let result = converter.convert(plan)
+        #expect(result.convertedCount == 0)
+        #expect(result.failedCount == 1)
+        try assertStored(first)
+        try assertStored(second)
+        #expect(try names().count == 2)
+    }
+
+    @Test func testPipeThatKeepsItsNameDoesNotBlockAFileWithTheSameRestoredName() throws {
+        // Two mis-read spellings of 한글뷁: a regular file and a pipe. The pipe stays as it is,
+        // so the Korean name is free for the file.
+        let file = "\u{C7}\u{D1}\u{B1}\u{DB}\u{201D}\u{EE}"
+        let pipe = "\u{C7}\u{D1}\u{B1}\u{DB}\u{94}\u{EE}"
+        try makeFile(path(file))
+        #expect(path(pipe).withCString { mkfifo($0, 0o600) } == 0)
+        let plan = converter.scan(paths: [root])
+        #expect(plan.changes.count == 1)
+        #expect(plan.blockedCount == 0)
+        let result = converter.convert(plan)
+        #expect(result.convertedCount == 1, "\(result.outcomes)")
+        #expect(result.failedCount == 0)
+        try assertStored("\u{D55C}\u{AE00}\u{BDC1}")
+        try assertStored(pipe)
+    }
+
+    @Test func testPipeThatAlreadyHasTheRestoredNameStillBlocks() throws {
+        try makeFile(path(brokenName))
+        #expect(path(restoredName).withCString { mkfifo($0, 0o600) } == 0)
+        let plan = converter.scan(paths: [root])
+        #expect(plan.changes.count == 1)
+        #expect(plan.blockedCount == 1)
+        #expect(converter.convert(plan).convertedCount == 0)
+        try assertStored(brokenName)
+        try assertStored(restoredName)
+    }
+
+    @Test func testEntryThatKeepsItsNameHoldsOnlyThatName() {
+        let file = "\u{C7}\u{D1}\u{B1}\u{DB}\u{201D}\u{EE}"
+        let pipe = "\u{C7}\u{D1}\u{B1}\u{DB}\u{94}\u{EE}"
+        // Both would be restored to the same name, but the pipe is never renamed.
+        #expect(Converter.collisionMessage(source: file, siblings: [file, pipe], kept: [pipe],
+                                           level: .confident, caseSensitive: true) == nil)
+        #expect(Converter.collisionMessage(source: file, siblings: [file, pipe],
+                                           level: .confident, caseSensitive: true) != nil)
+        // A kept entry spelled in NFD holds the composed name too: most disks treat them as one.
+        let decomposed = nfd(restoredName)
+        #expect(Converter.collisionMessage(source: brokenName, siblings: [brokenName, decomposed], kept: [decomposed],
+                                           level: .confident, caseSensitive: true) != nil)
+    }
+
+    @Test func testRegularFileFollowedByDotDotIsAScanError() throws {
+        // The system answers "not a directory" for notdir/.. and for anything below it.
+        try makeFile(path("notdir"))
+        try makeFile(path(brokenName))
+        #expect(path("filelink").withCString { symlink("notdir", $0) } == 0)
+        for input in ["notdir/..", "notdir/../" + brokenName, "filelink/..", "filelink/../" + brokenName, "notdir/."] {
+            let plan = converter.scan(paths: [path(input)])
+            #expect(plan.issues.count == 1, "\(input)")
+            #expect(plan.scannedCount == 0, "\(input)")
+            #expect(plan.changes.isEmpty, "\(input)")
+        }
+        try assertStored(brokenName)
     }
 }
