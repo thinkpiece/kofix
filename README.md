@@ -1,214 +1,160 @@
-# Korean Filename Fix
+# KOFIX - Korean Filename Fix
 
-A native macOS app and Terminal command that repair Korean file and folder
-names, in place. File contents are never edited.
+macOS에서 생기는 한글 파일 이름 문제를 고칩니다.
 
-- **Encoding repair.** A name whose CP949 (EUC-KR) bytes were read as Western
-  European text, such as `È¸ÀÇ·Ï.txt`, is restored to `회의록.txt`. This
-  happens with archives and transfers from older Windows software.
-- **NFC normalization.** macOS often stores names decomposed (NFD), which
-  Windows shows as separated jamo. Names are converted to Unicode NFC. This
-  also works for other canonically decomposed Unicode names.
+> *`ㅎㅚㅇㅢㄹㅗㄱ.txt` 또는 `È¸ÀÇ·Ï.txt`로 보이는 파일 이름을 `회의록.txt`로 바꿉니다.*
 
-Both repairs run in one scan, and every rename can be previewed first.
+한글 파일·폴더 이름을 제자리에서 고치는 macOS 앱과 터미널 명령입니다. 이름만 바꾸고 파일 내용은 건드리지 않습니다.
 
-## Build and open
+- **깨진 이름 복원**: CP949(EUC-KR)로 적힌 이름을 서유럽 문자로 잘못 읽어 `È¸ÀÇ·Ï.txt`처럼 보이는 이름을 `회의록.txt`로 되돌립니다. 옛 Windows 프로그램으로 만든 압축 파일을 풀거나 파일을 넘겨받을 때 흔히 생깁니다.
+- **자소 분리 해결(NFC 변환)**: macOS는 이름을 자모 단위로 풀어서(NFD) 저장할 때가 많아, Windows에서는 `ㅎㅚㅇㅢㄹㅗㄱ.txt`처럼 보입니다. 이런 이름을 유니코드 NFC로 합칩니다. 한글이 아니어도 풀어 쓴 유니코드 이름이면 같이 합칩니다.
 
-Requires macOS 13 or later and Apple's Xcode Command Line Tools (Swift 5.9+).
-There are no third-party dependencies. If needed, install the tools with
-`xcode-select --install`.
+두 가지를 한 번의 검사로 함께 처리하고, 바꾸기 전에 어떻게 바뀔지 미리 볼 수 있습니다.
+
+**목차**: [빌드와 실행](#빌드와-실행) · [macOS 앱](#macos-앱) · [터미널](#터미널) · [깨진 이름을 알아보는 기준](#깨진-이름을-알아보는-기준) · [고치는 범위와 안전장치](#고치는-범위와-안전장치) · [macOS 파일 시스템의 동작](#macos-파일-시스템의-동작) · [개발과 테스트](#개발과-테스트)
+
+## 빌드와 실행
+
+macOS 13 이상 · Apple Xcode Command Line Tools(Swift 5.9 이상)
+
+외부 라이브러리는 쓰지 않습니다. Command Line Tools가 없으면 `xcode-select --install`로 설치합니다.
 
 ```sh
 ./scripts/build.sh
 open "dist/Korean Filename Fix.app"
 ```
 
-The build produces:
+빌드하면 세 가지가 나옵니다.
 
-- `dist/Korean Filename Fix.app` — the native app. You can copy it to Applications.
-- `dist/Korean Filename Fix.zip` — the app bundle packaged for sharing.
-- `dist/kofix` — the standalone Terminal command.
+| 결과물 | 쓰임 |
+| --- | --- |
+| `dist/Korean Filename Fix.app` | macOS 앱. 응용 프로그램 폴더로 복사해 써도 됩니다 |
+| `dist/Korean Filename Fix.zip` | 다른 사람에게 건네기 좋게 앱을 묶은 파일 |
+| `dist/kofix` | 터미널 명령. 이 파일 하나만 있으면 됩니다 |
 
-The binaries target the Mac's build architecture. The app is locally ad-hoc signed;
-distribution to other Macs would require appropriate signing and notarization.
+실행 파일은 빌드한 Mac의 아키텍처용으로 만들어집니다. 앱에는 임시(ad-hoc) 서명만 되어 있어서, 다른 Mac에 배포하려면 정식 서명과 공증(notarization)이 필요합니다.
 
-The app icon uses the existing blue palette, a white Korean **한**, and a mint
-check mark. It includes native icon sizes from 16 to 1024 pixels, with a simplified
-mark at 16 points. The checked-in icon is bundled automatically during builds.
-To edit and regenerate its vector artwork:
+앱 아이콘은 파란 바탕에 흰색 **한** 글자와 민트색 체크 표시입니다. 16픽셀부터 1024픽셀까지 크기별 아이콘이 들어 있고, 16포인트에서는 단순하게 줄인 모양을 씁니다. 저장소에 든 아이콘은 빌드할 때 자동으로 앱에 들어갑니다. 그림을 고쳐서 다시 만들려면 이렇게 합니다.
 
 ```sh
-# Edit scripts/generate-icon.swift, then:
+# scripts/generate-icon.swift를 고친 다음
 ./scripts/generate-icon.sh
 ./scripts/build.sh
 ```
 
-## macOS app
+## macOS 앱
 
-1. Choose or drop one or more files/folders, or paste a path and click **Preview Path**.
-2. Review the proposed filenames. **Include subfolders** is on by default.
-3. Click **Fix Names**. The app verifies each stored name and reports results.
+1. 파일이나 폴더를 하나 이상 고르거나 창에 끌어다 놓습니다. 경로를 붙여 넣고 **Preview Path**를 눌러도 됩니다.
+2. 이름이 어떻게 바뀌는지 확인합니다. **Include subfolders**는 기본으로 켜져 있습니다.
+3. **Fix Names**를 누릅니다. 저장된 이름을 하나씩 확인한 뒤 결과를 보여 줍니다.
 
-**Choose…** also accepts multiple selections. ⌘O opens the picker. You can drag
-files onto the app icon in Finder. Scan errors and name collisions are displayed;
-other eligible entries can still be fixed.
+**Choose…** 단추에서는 여러 개를 한꺼번에 고를 수 있고, ⌘O로도 선택 창이 열립니다. Finder에서 앱 아이콘 위로 파일을 끌어다 놓아도 됩니다. 검사 오류와 이름 충돌은 목록에 표시되며, 문제없는 나머지 항목은 그대로 고칠 수 있습니다.
 
-Each preview row shows the resulting name, the current path, and the kind of
-repair: **Encoding** for a restored Korean name, **NFD → NFC** for a
-normalization (NFD and NFC often look identical on macOS, so the row shows the
-UTF-8 byte counts). In the current path, invisible and control characters such
-as the soft hyphen are written as escapes like `\u{AD}`.
+미리보기의 각 줄에는 바뀔 이름, 지금 경로, 고치는 종류가 나옵니다. 깨진 한글 이름을 되돌리면 **Encoding**, NFC로 합치면 **NFD → NFC**입니다. NFD와 NFC는 macOS 화면에서 똑같아 보일 때가 많아서, 이 경우에는 UTF-8 바이트 수를 함께 보여 줍니다. 지금 경로에 든 제어 문자나 보이지 않는 문자(소프트 하이픈 등)는 `\u{AD}`처럼 이스케이프로 적습니다.
 
-**Restore mis-encoded names** sets how far encoding repair goes:
+**Restore mis-encoded names**에서 깨진 이름을 어디까지 되돌릴지 정합니다.
 
-- **Off** — NFC normalization only.
-- **Confident only** (default) — restores names that are very unlikely to be
-  valid Western text.
-- **Include uncertain** — also restores names that could be either. See
-  [How mis-encoded names are recognized](#how-mis-encoded-names-are-recognized).
+| 설정 | 하는 일 |
+| --- | --- |
+| **Off** | NFC 변환만 합니다 |
+| **Confident only** (기본값) | 정상적인 서양어 이름일 가능성이 매우 낮은 이름만 되돌립니다 |
+| **Include uncertain** | 어느 쪽인지 가리기 어려운 이름까지 되돌립니다. [깨진 이름을 알아보는 기준](#깨진-이름을-알아보는-기준) |
 
-At the default level, uncertain names are listed as **Uncertain · Not restored**
-with the Korean name they would get, so you can decide. Names that need no
-change appear in grayscale and are never added to the rename queue.
+기본 설정에서는 불확실한 이름을 **Uncertain · Not restored**로 따로 보여 주고, 되돌리면 어떤 한글 이름이 되는지도 함께 적습니다. 보고 판단하면 됩니다. 바꿀 필요가 없는 이름은 회색으로 나오며 변경 대상에 들어가지 않습니다.
 
-## Terminal
+## 터미널
 
-Preview a folder without modifying it:
+폴더를 건드리지 않고 미리 봅니다.
 
 ```sh
 ./dist/kofix --dry-run "$HOME/Documents/Shared"
 ```
 
-Fix all filenames and folder names inside it, including the selected folder:
+폴더 안의 파일·폴더 이름을 모두 고칩니다. 고른 폴더 자신의 이름도 고칩니다.
 
 ```sh
 ./dist/kofix "$HOME/Documents/Shared"
 ```
 
-Fix a single file, or several files/folders:
+파일 하나만, 또는 파일·폴더 여러 개를 고칩니다.
 
 ```sh
 ./dist/kofix "/path/to/한글 문서.pdf"
 ./dist/kofix "/path/to/자료" "/path/to/another file.txt"
 ```
 
-Options:
+옵션은 이렇습니다.
 
 ```sh
-./dist/kofix --shallow "/path/to/자료"            # the folder and its immediate children only
-./dist/kofix --nfc-only "/path/to/자료"           # NFC normalization only
-./dist/kofix --include-uncertain "/path/to/자료"  # also restore uncertain names
+./dist/kofix --shallow "/path/to/자료"            # 폴더와 바로 아래 항목만
+./dist/kofix --nfc-only "/path/to/자료"           # NFC 변환만
+./dist/kofix --include-uncertain "/path/to/자료"  # 불확실한 이름까지 복원
 ```
 
-Use `--` before paths beginning with `-`. Quote paths containing spaces.
-`--help` lists all options. Paths may be absolute, relative, or start with `~/`.
+`-`로 시작하는 경로 앞에는 `--`를 붙이고, 공백이 든 경로는 따옴표로 감쌉니다. 경로는 절대 경로, 상대 경로, `~/`로 시작하는 경로 모두 됩니다. 옵션 전체는 `--help`로 봅니다.
 
-A dry run prints one line per entry: `FIX` for an encoding repair, `NFC` for a
-normalization, `SKIP` for a blocked rename, and `MAYBE` for an uncertain name
-that is left alone unless `--include-uncertain` is given. A real run prints `OK`
-with the kind of each finished rename; a repair made with `--include-uncertain`
-stays marked `[encoding, uncertain]`. Control and invisible characters in
-filenames are printed as escapes.
+`--dry-run`은 항목마다 한 줄씩 출력합니다.
 
-A path is resolved the way the system resolves it: a symbolic link is followed
-before a `..` after it, and a missing folder anywhere in the path is an error.
+| 줄 머리 | 뜻 |
+| --- | --- |
+| `FIX` | 깨진 이름 복원 |
+| `NFC` | NFC 변환 |
+| `SKIP` | 이름이 겹쳐서 바꾸지 않는 항목 |
+| `MAYBE` | 불확실한 이름. `--include-uncertain`을 주지 않으면 그대로 둡니다 |
+| `ERROR` | 검사하다 생긴 오류 |
 
-Exit codes: **0** success; **1** any scan error, collision, or failed rename;
-**2** invalid command usage. Dry runs also return 1 if a scan error or collision
-is detected. Uncertain names that were left alone do not change the exit code.
-Running the command again on fixed names makes no changes.
+실제로 실행하면 바꾼 이름마다 `OK`와 고친 종류를 출력하고, 바꾸지 못한 항목은 `ERROR`로 알립니다. `--include-uncertain`으로 되돌린 이름에는 끝까지 `[encoding, uncertain]` 표시가 붙습니다. 이름에 든 제어 문자와 보이지 않는 문자는 이스케이프로 출력합니다.
 
-## How mis-encoded names are recognized
+경로는 시스템이 해석하는 방식 그대로 따릅니다. 심볼릭 링크 뒤에 `..`가 오면 링크를 먼저 따라간 다음 위로 올라가고, 경로 중간에 없는 폴더가 있으면 오류입니다.
 
-A name is treated as mis-encoded Korean when all of this holds:
+| 종료 코드 | 뜻 |
+| --- | --- |
+| **0** | 성공 |
+| **1** | 검사 오류, 이름 충돌, 이름 변경 실패 가운데 하나라도 있음 |
+| **2** | 명령 사용법 오류 |
 
-1. Every character is a Latin-1 or Windows-1252 character, so the name maps
-   back to one byte per character. Decomposed accents are composed first.
-2. Those bytes are valid CP949 from start to end.
-3. The result contains at least one of the 2,350 common Hangul syllables of
-   KS X 1001. Rare extension syllables alone do not count, because names like
-   `20°C.txt` and `Ärzte.mp3` also decode to one.
+`--dry-run`도 검사 오류나 충돌을 발견하면 1을 돌려줍니다. 불확실해서 그대로 둔 이름은 종료 코드에 영향을 주지 않습니다. 이미 고친 이름에 다시 실행하면 아무것도 바꾸지 않습니다.
 
-Some valid Western names pass all three: `DECLARAÇÃO.pdf` decodes to
-`DECLARA플O.pdf`, and `8½×11 in.pdf` to `8쌓11 in.pdf`. No rule can tell one
-isolated pair of characters from one Korean syllable, so names are split into
-two groups:
+## 깨진 이름을 알아보는 기준
 
-- **Confident.** Two or more Korean syllables in a row whose original bytes mix
-  accented letters with symbols, as Korean text read as Latin-1 normally does
-  (`ÇÑ±Û`). Also a syllable shown with a soft hyphen outside a Latin word,
-  which covers frequent names like `1강.mp4` and `12화.mp4`.
-- **Uncertain.** Everything else: isolated syllables (`3월 5일.xlsx`, `집.txt`),
-  and runs that are all letters or all symbols (`의학.pdf`, `내가.txt`, and
-  Western names such as `Spacer 1½×¾×6 in.step` or `ÆØÅæøå-font.svg`).
+다음 세 가지를 모두 만족하면 인코딩이 깨진 한글 이름으로 봅니다.
 
-This is a heuristic. A valid Western name can still be classified confident if
-it has four consecutive non-ASCII characters that mix letters with symbols
-(for example `Spot 1½×½Å.tif`). Preview first when a folder holds such names,
-or use **Off** / `--nfc-only` for it. A name that is already broken in another
-way, such as `MÃ¼nchen.jpg` (UTF-8 read as Latin-1), is not repaired correctly
-by this tool and may be rewritten as Korean.
+1. 모든 글자가 Latin-1 또는 Windows-1252 문자입니다. 그래야 글자 하나를 바이트 하나로 되돌릴 수 있습니다. 풀어 쓴 악센트는 먼저 합칩니다.
+2. 그 바이트 전체가 처음부터 끝까지 올바른 CP949입니다.
+3. 되돌린 결과에 KS X 1001의 상용 한글 2,350자 가운데 하나 이상이 들어 있습니다. 드물게 쓰는 확장 글자만 나온 경우는 치지 않습니다. `20°C.txt`나 `Ärzte.mp3` 같은 이름도 확장 글자 하나로 풀리기 때문입니다.
 
-A restored name is always NFC. A few compatibility characters that CP949
-contains, such as some duplicate hanja and the ångström sign, become their
-standard equivalents.
+정상적인 서양어 이름인데도 세 가지를 다 통과하는 경우가 있습니다. `DECLARAÇÃO.pdf`는 `DECLARA플O.pdf`로, `8½×11 in.pdf`는 `8쌓11 in.pdf`로 풀립니다. 따로 떨어진 글자 한 쌍이 원래 서양 문자인지 한글 한 글자인지는 어떤 규칙으로도 가릴 수 없어서, 이름을 두 무리로 나눕니다.
 
-## Scope and safety
+- **확실(Confident)**: 한글이 두 글자 이상 이어지고, 원래 바이트에 악센트 붙은 글자와 기호가 섞여 있는 이름입니다. 한글을 Latin-1로 잘못 읽으면 보통 이렇게 됩니다(`ÇÑ±Û`). 영문 낱말 바깥에서 소프트 하이픈이 붙어 보이는 한 글자도 여기에 넣습니다. `1강.mp4`, `12화.mp4`처럼 자주 쓰는 이름이 이 경우입니다.
+- **불확실(Uncertain)**: 나머지 전부입니다. 되돌리면 한글이 한 글자씩 떨어져 나오는 이름(`3월 5일.xlsx`, `집.txt`), 그리고 이어진 부분의 원래 바이트가 글자뿐이거나 기호뿐인 이름입니다. 뒤쪽에는 `의학.pdf`, `내가.txt`가 되는 이름도 있고, `Spacer 1½×¾×6 in.step`, `ÆØÅæøå-font.svg` 같은 서양어 이름도 있습니다.
 
-- Fixes each entry's basename, without changing its parent names outside the
-  selected scope. A selected folder and its descendants are included.
-- Includes hidden files, hidden folders, extensions, and package contents. Choose
-  sharing folders rather than application bundles or entire system directories.
-- Renames children before their parents; overlapping inputs are handled once.
-- Renames regular files, folders and symbolic links only. Pipes, sockets and
-  device files keep their names.
-- Renames symbolic links themselves, including broken links, without following
-  their targets. Link target text is unchanged. References to renamed paths may
-  need updating, including relative symlinks.
-- Preserves the underlying file object, contents, permissions, and metadata by
-  renaming rather than copying. Filesystem-maintained timestamps may change.
-- Checks for name collisions before renaming and rechecks each item at
-  execution. A rename is blocked when another entry of the folder already has
-  the new name, or would get the same one; none of them is renamed. On a volume
-  that ignores letter case, names that differ only in case count as the same
-  name. Existing entries are never overwritten, even if a destination appears after the
-  preview. Unsupported exclusive-rename operations are reported as errors
-  rather than falling back to an overwriting rename.
-- An encoding repair is one exclusive rename. An NFC conversion uses a unique
-  temporary name in the same directory, then the NFC name. If the second step
-  fails, it attempts to restore the original name. If restoration also fails,
-  it reports the temporary path and stops the remaining batch.
-- A batch is **not an all-or-nothing transaction**: successful earlier renames
-  remain applied if later items fail. Normal quitting is disabled during work.
-  An abrupt kill, power loss, or disk disconnect between the two steps of an NFC
-  conversion can leave a `.kofix-UUID` entry. It is the original item; restore
-  its name manually.
+이 기준은 어림 규칙이라 틀릴 수 있습니다. 정상적인 서양어 이름도 글자와 기호가 섞인 비ASCII 문자가 네 개 이어지면 확실로 분류됩니다(예: `Spot 1½×½Å.tif`). 그런 이름이 든 폴더는 먼저 미리보기로 확인하거나 **Off** / `--nfc-only`로 실행하세요. `MÃ¼nchen.jpg`(UTF-8을 Latin-1로 읽은 이름)처럼 다른 방식으로 깨진 이름은 이 도구로 바로잡지 못하며, 엉뚱한 한글로 바뀔 수 있습니다.
 
-Avoid moving or renaming selected items in other apps while a run is in progress.
-The tool rejects detected changes since preview, but it does not lock a
-whole directory tree against other programs.
+되돌린 이름은 항상 NFC입니다. CP949에 들어 있는 호환용 문자 몇 가지(중복 한자 일부, 옹스트롬 기호 등)는 표준 문자로 바뀝니다.
 
-## macOS filesystem behavior
+## 고치는 범위와 안전장치
 
-NFD and NFC are Unicode *normalization forms*, not different character encodings.
-For example, `한` can be represented by three decomposed Hangul Jamo or one
-composed syllable. NFC conversion changes the representation using canonical NFC;
-it does not transliterate names or apply compatibility folding (NFKC).
+- **이름만 고칩니다**: 항목의 이름 부분만 바꾸고, 고른 범위 밖에 있는 상위 폴더 이름은 건드리지 않습니다. 폴더를 고르면 그 폴더와 아래 전부가 대상입니다.
+- **숨김 항목도 대상입니다**: 숨김 파일·숨김 폴더, 확장자, 패키지 내용물까지 봅니다. 앱 번들이나 시스템 폴더 전체 말고, 남에게 건넬 폴더를 고르세요.
+- **아래부터 바꿉니다**: 하위 항목을 상위 폴더보다 먼저 바꿉니다. 겹치는 경로를 함께 줘도 한 번만 처리합니다.
+- **일반 파일, 폴더, 심볼릭 링크만 바꿉니다**: 파이프·소켓·장치 파일은 이름을 그대로 둡니다.
+- **심볼릭 링크는 링크 이름만 바꿉니다**: 끊어진 링크도 바꾸지만, 가리키는 곳으로 따라 들어가지 않고 링크에 적힌 대상 경로도 그대로 둡니다. 그래서 이름이 바뀐 경로를 가리키던 참조(상대 경로 심볼릭 링크 포함)는 따로 고쳐야 할 수 있습니다.
+- **복사하지 않습니다**: 이름만 바꾸므로 파일 자체와 내용·권한·메타데이터가 그대로 남습니다. 파일 시스템이 관리하는 시각 정보는 바뀔 수 있습니다.
+- **덮어쓰지 않습니다**: 바꾸기 전에 이름 충돌을 검사하고, 실행할 때 항목마다 다시 검사합니다. 같은 폴더에 새 이름을 이미 쓰는 항목이 있거나 같은 이름으로 바뀔 항목이 또 있으면 막으며, 이때 어느 쪽도 바꾸지 않습니다. 대소문자를 구분하지 않는 볼륨에서는 대소문자만 다른 이름을 같은 이름으로 칩니다. 미리보기 뒤에 같은 이름의 항목이 새로 생겨도 기존 항목은 덮어쓰지 않습니다. 디스크가 덮어쓰지 않는 이름 변경을 지원하지 않으면, 덮어쓰는 방식으로 돌아가지 않고 오류로 알립니다.
+- **NFC 변환은 두 단계입니다**: 깨진 이름 복원은 덮어쓰지 않는 이름 변경 한 번으로 끝납니다. NFC 변환은 같은 폴더 안에서 겹치지 않는 임시 이름으로 바꿨다가 NFC 이름으로 다시 바꿉니다. 둘째 단계가 실패하면 원래 이름으로 되돌리려 시도하고, 그것마저 실패하면 임시 경로를 알려 준 뒤 남은 작업을 멈춥니다.
+- **전부 아니면 전무인 작업이 아닙니다**: 뒤 항목이 실패해도 앞에서 성공한 변경은 그대로 남습니다. 작업 중에는 앱을 보통 방법으로 종료할 수 없게 해 둡니다. NFC 변환의 두 단계 사이에 강제 종료, 정전, 디스크 연결 끊김이 생기면 `.kofix-UUID` 꼴의 항목이 남을 수 있습니다. 이것이 원래 항목이니 이름을 직접 되돌리면 됩니다.
 
-APFS preserves the supplied normalization but treats canonical variants as the
-same name. The temporary rename ensures the new spelling is stored. HFS+ stores
-decomposed names, so it cannot retain NFC. Network shares and other
-filesystems may also enforce their own behavior. The app checks the bytes returned
-by directory enumeration and reports failure if NFC was not retained. See
-[Apple's APFS documentation](https://developer.apple.com/library/archive/documentation/FileManagement/Conceptual/APFS_Guide/FAQ/FAQ.html).
+작업이 진행되는 동안에는 고른 항목을 다른 앱에서 옮기거나 이름을 바꾸지 마세요. 미리보기 뒤에 달라진 항목을 발견하면 거부하지만, 폴더 전체를 다른 프로그램이 못 건드리게 잠그지는 않습니다.
 
-For a disk that cannot retain NFC, place a copy on an APFS destination and fix
-that copy. This tool does not create ZIP archives. A later app, copy, or transfer
-can normalize names again; the tool cannot control the receiving software.
-It also does not fix unrelated Windows filename restrictions, or encoding
-problems other than CP949 read as Latin-1 or Windows-1252.
+## macOS 파일 시스템의 동작
 
-## Development and tests
+NFD와 NFC는 서로 다른 문자 인코딩이 아니라 유니코드 *정규화 형식*입니다. 예를 들어 `한`은 풀어 쓴 한글 자모 세 개로도, 합친 글자 하나로도 나타낼 수 있습니다. NFC 변환은 표준 NFC 규칙에 따라 표현 방식만 바꿉니다. 이름을 다른 문자로 옮겨 적거나 호환 정규화(NFKC)를 적용하지는 않습니다.
+
+APFS는 넘겨받은 정규화 형식을 그대로 저장하지만, 정규화만 다른 이름은 같은 이름으로 칩니다. 그래서 임시 이름을 거쳐야 새 표기가 실제로 저장됩니다. HFS+는 이름을 풀어서 저장하므로 NFC를 유지하지 못합니다. 네트워크 공유나 다른 파일 시스템도 저마다 방식이 다를 수 있습니다. 이 도구는 폴더 목록에서 돌려받은 바이트를 확인해, NFC가 유지되지 않았으면 실패로 알립니다. 자세한 내용은 [Apple APFS 문서](https://developer.apple.com/library/archive/documentation/FileManagement/Conceptual/APFS_Guide/FAQ/FAQ.html)에 있습니다.
+
+NFC를 유지하지 못하는 디스크라면 APFS 디스크에 사본을 만들고 그 사본을 고치세요. 이 도구는 ZIP 파일을 만들지 않습니다. 고친 뒤에 쓰는 앱이나 복사·전송 과정에서 이름이 다시 정규화될 수 있으며, 받는 쪽 소프트웨어까지는 이 도구가 어찌할 수 없습니다. Windows의 다른 파일 이름 제약이나, CP949를 Latin-1·Windows-1252로 읽은 경우가 아닌 인코딩 문제도 고치지 않습니다.
+
+## 개발과 테스트
 
 ```sh
 swift build
@@ -217,29 +163,21 @@ python3 scripts/test_cli.py dist/kofix
 swift run kofix --dry-run "/path/to/folder"
 ```
 
-- `Sources/NFCCore`: scanning, encoding repair (`EncodingRepair.swift`),
-  collision checks, exclusive renames, recovery, and byte-level verification.
-- `Sources/NFCApp`: SwiftUI window using the shared converter.
-- `Sources/NFCCLI`: command-line interface using the shared converter.
-- `Tests/NFCCoreTests`: detection tables with expected values from Python's
-  `cp949` codec, real temporary-filesystem tests, injected rename failures, and
-  simulated decomposing-filesystem behavior.
+- `Sources/NFCCore`: 검사, 깨진 이름 복원(`EncodingRepair.swift`), 충돌 검사, 덮어쓰지 않는 이름 변경, 복구, 바이트 단위 확인
+- `Sources/NFCApp`: 같은 변환기를 쓰는 SwiftUI 창
+- `Sources/NFCCLI`: 같은 변환기를 쓰는 명령줄 인터페이스
+- `Tests/NFCCoreTests`: Python `cp949` 코덱에서 얻은 기댓값으로 만든 판별 표, 실제 임시 폴더에서 돌리는 테스트, 이름 변경 실패를 일부러 일으키는 테스트, 이름을 풀어서 저장하는 파일 시스템을 흉내 낸 테스트
 
-Tests use Swift Testing (Swift 6 or later), included with current Command Line
-Tools; the app itself can be built with Swift 5.9 or later. The integration tests
-should run on a writable APFS volume. They check Korean
-and accented names, mis-encoded names at each repair level, nested and hidden
-items, dry runs, overlapping inputs, symbolic links, collisions, content
-preservation, stale previews, non-overwriting renames, failed-rename recovery,
-and verification failures.
-The test script handles macro plug-in discovery on Command Line Tools versions
-that need it. The Python command separately tests the built CLI and its exit codes.
+테스트는 Swift Testing(Swift 6 이상)을 쓰며, 최신 Command Line Tools에 들어 있습니다. 앱만 빌드한다면 Swift 5.9 이상이면 됩니다. 통합 테스트는 쓰기 가능한 APFS 볼륨에서 돌려야 합니다. 검사하는 내용은 다음과 같습니다.
 
-CP949 decoding follows Python's `cp949` codec. Foundation's converter differs in
-190 two-byte codes (the user-defined rows, and the euro and registered signs);
-`EncodingRepair.swift` corrects those.
+- 한글 이름과 악센트 붙은 이름, 복원 수준별 깨진 이름
+- 중첩된 항목과 숨김 항목, 겹치는 입력, 심볼릭 링크
+- 미리보기 실행, 미리보기 뒤에 달라진 항목
+- 이름 충돌, 덮어쓰지 않는 이름 변경, 내용 보존
+- 실패한 이름 변경의 복구, 저장된 이름 확인 실패
 
-Swift's ordinary `String ==` considers canonically equivalent names equal.
-The core therefore uses UTF-8 byte comparisons for spelling checks and path keys,
-and groups entries for collision checks by the bytes of their NFC target name. See
-[Swift String documentation](https://developer.apple.com/documentation/swift/string).
+매크로 플러그인을 직접 찾아 줘야 하는 Command Line Tools 버전은 테스트 스크립트가 알아서 처리합니다. Python 스크립트는 빌드된 CLI와 종료 코드를 따로 검사합니다.
+
+CP949 해석은 Python `cp949` 코덱을 기준으로 삼습니다. Foundation의 변환기는 2바이트 코드 190개(사용자 정의 영역, 유로 기호, 등록 상표 기호)에서 결과가 달라서, `EncodingRepair.swift`가 이를 맞춥니다.
+
+Swift의 `String ==`는 정규화만 다른 이름을 같다고 봅니다. 그래서 핵심 코드는 표기 확인과 경로 키에 UTF-8 바이트 비교를 쓰고, 충돌 검사에서는 바뀔 NFC 이름의 바이트로 항목을 묶습니다. 대소문자를 구분하지 않는 볼륨에서는 대소문자를 맞춘 뒤에 묶습니다. 자세한 내용은 [Swift String 문서](https://developer.apple.com/documentation/swift/string)에 있습니다.
